@@ -1,0 +1,171 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+      "distroEmail": {
+        "type": "String",
+        "defaultValue": "@parameters('distroEmail')",
+        "metadata": {
+          "description": "The distribution list email address to add to all SAML SSO apps (sourced from parameters.json)"
+        }
+      }
+    },
+    "triggers": {
+      "Recurrence": {
+        "type": "Recurrence",
+        "recurrence": {
+          "frequency": "Day",
+          "interval": 1,
+          "timeZone": "UTC"
+        }
+      }
+    },
+    "actions": {
+      "Initialize_distroEmail": {
+        "type": "InitializeVariable",
+        "inputs": {
+          "variables": [
+            {
+              "name": "distroEmail",
+              "type": "string",
+              "value": "@parameters('distroEmail')"
+            }
+          ]
+        },
+        "runAfter": {}
+      },
+      "Initialize_nextLink": {
+        "type": "InitializeVariable",
+        "inputs": {
+          "variables": [
+            {
+              "name": "nextLink",
+              "type": "string",
+              "value": "https://graph.microsoft.com/v1.0/servicePrincipals?$filter=preferredSingleSignOnMode%20eq%20'saml'&$select=id,displayName,notificationEmailAddresses&$count=true&$top=999"
+            }
+          ]
+        },
+        "runAfter": {
+          "Initialize_distroEmail": [
+            "Succeeded"
+          ]
+        }
+      },
+      "Until_No_More_Pages": {
+        "type": "Until",
+        "expression": "@equals(variables('nextLink'), '')",
+        "limit": {
+          "count": 100,
+          "timeout": "PT1H"
+        },
+        "actions": {
+          "HTTP_-_Get_SAML_Apps_Page": {
+            "type": "Http",
+            "inputs": {
+              "method": "GET",
+              "uri": "@variables('nextLink')",
+              "headers": {
+                "ConsistencyLevel": "eventual"
+              },
+              "authentication": {
+                "type": "ManagedServiceIdentity",
+                "audience": "https://graph.microsoft.com"
+              }
+            },
+            "runAfter": {}
+          },
+          "For_Each_Service_Principal": {
+            "type": "Foreach",
+            "foreach": "@body('HTTP_-_Get_SAML_Apps_Page')?['value']",
+            "actions": {
+              "Compose_Current_Emails": {
+                "type": "Compose",
+                "inputs": "@if(equals(items('For_Each_Service_Principal')?['notificationEmailAddresses'], null), createArray(), items('For_Each_Service_Principal')?['notificationEmailAddresses'])",
+                "runAfter": {}
+              },
+              "Condition_-_Distro_Not_Present": {
+                "type": "If",
+                "expression": {
+                  "not": {
+                    "contains": [
+                      "@outputs('Compose_Current_Emails')",
+                      "@variables('distroEmail')"
+                    ]
+                  }
+                },
+                "actions": {
+                  "Compose_Updated_Emails": {
+                    "type": "Compose",
+                    "inputs": "@union(outputs('Compose_Current_Emails'), createArray(variables('distroEmail')))",
+                    "runAfter": {}
+                  },
+                  "HTTP_-_Patch_Service_Principal": {
+                    "type": "Http",
+                    "inputs": {
+                      "method": "PATCH",
+                      "uri": "https://graph.microsoft.com/v1.0/servicePrincipals/@{items('For_Each_Service_Principal')?['id']}",
+                      "headers": {
+                        "Content-Type": "application/json"
+                      },
+                      "body": {
+                        "notificationEmailAddresses": "@outputs('Compose_Updated_Emails')"
+                      },
+                      "authentication": {
+                        "type": "ManagedServiceIdentity",
+                        "audience": "https://graph.microsoft.com"
+                      }
+                    },
+                    "runAfter": {
+                      "Compose_Updated_Emails": [
+                        "Succeeded"
+                      ]
+                    }
+                  }
+                },
+                "else": {
+                  "actions": {}
+                },
+                "runAfter": {
+                  "Compose_Current_Emails": [
+                    "Succeeded"
+                  ]
+                }
+              }
+            },
+            "runAfter": {
+              "HTTP_-_Get_SAML_Apps_Page": [
+                "Succeeded"
+              ]
+            },
+            "runtimeConfiguration": {
+              "concurrency": {
+                "repetitions": 1
+              }
+            }
+          },
+          "Set_nextLink_from_response": {
+            "type": "SetVariable",
+            "inputs": {
+              "name": "nextLink",
+              "value": "@coalesce(body('HTTP_-_Get_SAML_Apps_Page')?['@odata.nextLink'], '')"
+            },
+            "runAfter": {
+              "For_Each_Service_Principal": [
+                "Succeeded"
+              ]
+            }
+          }
+        },
+        "runAfter": {
+          "Initialize_nextLink": [
+            "Succeeded"
+          ]
+        }
+      }
+    },
+    "outputs": {},
+    "contentVersion": "1.0.0.0"
+  },
+  "kind": "Stateful"
+}

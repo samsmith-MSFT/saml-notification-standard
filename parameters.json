@@ -1,0 +1,6 @@
+{
+  "distroEmail": {
+    "type": "String",
+    "value": "your-distro@yourdomain.com"
+  }
+}

@@ -19,6 +19,66 @@ A Standard Logic App that automatically adds a distribution list email to the `n
 | `connections.json` | Managed/service-provider connection definitions (empty — only HTTP + MI is used) |
 | `Grant-LogicAppGraphPermissions.ps1` | PowerShell script to grant the Logic App's managed identity Graph API permissions |
 
+## Configuration Files
+
+Standard Logic Apps run on the Azure Functions host, so the root of the project contains the same Functions-style config files. You only need to touch one of them (`parameters.json`) for normal use.
+
+### `parameters.json` (must edit)
+
+App-level workflow parameters. The workflow reads `@parameters('distroEmail')` to know which address to add.
+
+```json
+{
+  "distroEmail": {
+    "type": "String",
+    "value": "your-distro@yourdomain.com"
+  }
+}
+```
+
+- Replace `your-distro@yourdomain.com` with the distribution list (or single mailbox) you want added to every SAML app's **Notification Email Addresses**.
+- Must be a valid SMTP address; Graph will reject malformed values on the PATCH call.
+- You can change this later in the portal under **Logic App → Parameters** (top-level, not per-workflow) without redeploying.
+- To add more parameters (e.g. a second distro, an environment tag), add another top-level key with the same `type` / `value` shape and reference it from `workflow.json` as `@parameters('yourKey')`.
+
+### `host.json` (leave as-is unless you know you need to change it)
+
+Configures the Functions host that runs the workflow. The shipped file pins the Workflows extension bundle and raises the max stateless variable size:
+
+```json
+{
+  "version": "2.0",
+  "extensionBundle": {
+    "id": "Microsoft.Azure.Functions.ExtensionBundle.Workflows",
+    "version": "[1.*, 2.0.0)"
+  },
+  "extensions": {
+    "workflow": {
+      "settings": {
+        "Runtime.Backend.VariableOperation.MaximumStatelessVariableSize": "1048576"
+      }
+    }
+  }
+}
+```
+
+- **`extensionBundle`** — required. Tells the host to load the Logic Apps Workflows bundle. Do not remove.
+- **`MaximumStatelessVariableSize`** — raised to 1 MB so the merged `notificationEmailAddresses` array can be held in a variable safely on tenants with many existing entries. Lower it only if you have a reason to.
+- Other common knobs you can add here: `functionTimeout` (overall host timeout), `logging` (Application Insights sampling), and `extensions.workflow.settings.Runtime.Trigger.MaximumRunDurationInMinutes`. See [host.json reference](https://learn.microsoft.com/en-us/azure/azure-functions/functions-host-json) and [Logic Apps Standard host settings](https://learn.microsoft.com/en-us/azure/logic-apps/edit-app-settings-host-settings).
+
+### `connections.json` (leave as-is)
+
+Defines managed-API and service-provider connections. This workflow only uses the built-in **HTTP** action with **Managed Identity** auth, so both connection maps are intentionally empty:
+
+```json
+{
+  "managedApiConnections": {},
+  "serviceProviderConnections": {}
+}
+```
+
+You only need to populate this file if you add actions that use a managed connector (e.g. Office 365, SQL) or a service provider (e.g. Service Bus built-in).
+
 ## Prerequisites
 
 - An Azure subscription with permission to create Logic Apps
@@ -106,7 +166,9 @@ az logicapp deployment source config-zip `
 
 ### Step 5: Set Your Distribution List Email
 
-Edit `parameters.json` and change `"your-distro@yourdomain.com"` to your actual distribution list address before deploying. If the app is already deployed, you can also set this in the portal under **Logic App → Parameters**.
+Edit `parameters.json` and change `"your-distro@yourdomain.com"` to your actual distribution list address **before** running Step 4 (deploy). If the app is already deployed, you can update it in the portal under **Logic App → Parameters** (top-level, not per-workflow) and Save — no redeploy needed.
+
+> `host.json` and `connections.json` ship ready-to-use; you do not need to edit them for the default behavior. See [Configuration Files](#configuration-files) above for details.
 
 ### Step 6: Test
 
